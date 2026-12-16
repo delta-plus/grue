@@ -1,0 +1,85 @@
+#!/bin/bash
+
+# Helper function for choosing install directories
+path=''
+get_path() {
+  echo "Enter the full path at which $1 should be installed (or press enter for /usr/local/bin):"
+  read -r -p '>> ' path
+  path2=$(echo "$path" | sd "$1$" '')
+  if [[ -z "$path" ]]; then
+    path='/usr/local/bin'
+  fi
+  if [[ -d "$path2" && ! -d "$path" ]]; then
+    path="$path2"
+  fi
+
+  if [[ -d "$path" ]]; then
+    sudo mv -n "$1" "$path"
+    chown "$USER" "$path/$1"
+  else
+    echo "Whoops! Can't install there. Please try again."
+    while ! [[ -d "$path" || -d "$path2" ]]; do
+      read -r -p '>> ' path
+      path2=$(echo "$path" | sd "$1$" '')
+    done
+    if [[ -d "$path2" && ! -d "$path" ]]; then
+      path="$path2"
+    fi
+    sudo mv -n "$1" "$path"
+    chown "$USER" "$path/$1"
+  fi
+}
+
+# Step 1 - Install required packages:
+echo 'The following packages are required to run GRUE: chromium curl jq openssl parallel ripgrep sd xdotool'
+echo 'Want to install them? (y / n)'
+read -r -n1 -p '>> ' choice
+echo
+
+if [[ "$choice" == 'y' || "$choice" == 'Y' ]]; then
+  sudo apt-get install -y chromium curl jq openssl parallel ripgrep sd xdotool
+else
+  echo 'Okay, no worries. Have a nice day!'
+  exit
+fi
+
+echo
+
+# Step 2 - Install mitmdump:
+if [[ -n $(which mitmdump) ]]; then
+  echo 'Oh, cool! You already have mitmdump. Moving on...'
+  echo
+else
+  echo 'You will also need mitmdump to run GRUE.'
+  echo 'Want to install it? (y / n)'
+  read -r -n1 -p '>> ' choice
+  echo
+  
+  if [[ "$choice" == 'y' || "$choice" == 'Y' ]]; then
+    here=$(pwd)
+    temp=$(mktemp -d)
+    cd "$temp"
+    curl -s https://downloads.mitmproxy.org/12.3.1/mitmproxy-12.3.1-linux-x86_64.tar.gz > mitm.tar.gz
+    tar -xzf mitm.tar.gz
+
+    get_path mitmdump
+
+    rm -r "$temp"
+    cd "$here"
+  else
+    echo 'Okay, no worries. Have a nice day!'
+    exit
+  fi
+fi
+
+echo
+
+# Step 3 - Choose GRUE install directory:
+get_path grue
+sudo mv -n kitchen "$path"
+chown "$USER" "$path/kitchen"
+sd "base=''" "base='$path'" "$path/grue"
+echo
+echo 'Installation complete!'
+echo 'Now you just have log into Gmail once from Chromium. It can be closed afterward.'
+echo 'Run "grue -h" for more info. Happy enumeration!'

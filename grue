@@ -1,0 +1,165 @@
+#!/bin/bash
+
+read -r -d '' usage << EOF
+   __________  __  ________
+  / ____/ __ \/ / / / ____/
+ / / __/ /_/ / / / / __/   
+/ /_/ / _, _/ /_/ / /___   
+\____/_/ |_|\____/_____/   
+                                
+Gmail Reusable User Enum
+
+Usage: grue (options) [list]
+
+Options:
+-d [domain]    -  Append "@[domain]" to list entries.
+-p [directory] -  Download found non-default profile pictures.
+-t [number]    -  Number of threads to use (default: 1).
+EOF
+
+request() {
+  unset https_proxy
+  current_auth=$(cat $authz)
+  current_cookie=$(cat $cookie)
+  api_key=$(cat $key)
+  res=$(curl 'https://peoplestack-pa.clients6.google.com/$rpc/peoplestack.PeopleStackAutocompleteService/Autocomplete' \
+    --compressed \
+    -X POST \
+    -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0' \
+    -H 'Accept: */*' \
+    -H 'Accept-Language: en-US,en;q=0.9' \
+    -H 'Accept-Encoding: gzip, deflate, br, zstd' \
+    -H "Authorization: $current_auth" \
+    -H "X-Goog-Api-Key: $api_key" \
+    -H 'X-Goog-AuthUser: 0' \
+    -H 'Content-Type: application/json+protobuf' \
+    -H 'X-User-Agent: grpc-web-javascript/0.1' \
+    -H 'Origin: https://mail.google.com' \
+    -H 'Sec-GPC: 1' \
+    -H 'Alt-Used: peoplestack-pa.clients6.google.com' \
+    -H 'Connection: keep-alive' \
+    -H 'Referer: https://mail.google.com/' \
+    -H "Cookie: $current_cookie" \
+    -H 'Sec-Fetch-Dest: empty' \
+    -H 'Sec-Fetch-Mode: cors' \
+    -H 'Sec-Fetch-Site: same-site' \
+    -H 'Priority: u=0' \
+    -H 'TE: trailers' \
+    -d "[134,\"$1\",[1,2],8]")
+  email=$(echo "$res" | jq | rg -o '"[^"]+"' | rg '@' | tr -d '"' | sort -u)
+  pic=$(echo "$res" | rg -o 'http[s]?://[^ '\''"]+' | sd '\.$' '' | sd '/$' '' | sort -u)
+  
+  echo "$email"
+  echo "$pic"
+}
+
+rand() {
+  tr -cd 'a-zA-Z' < /dev/urandom | head -c "$1"
+}
+
+# Get mitmproxy certificate hash for Chromium. This allows the interception of Chromium traffic without manually importing the cert.
+get_hash() {
+  openssl x509 -in ~/.mitmproxy/mitmproxy-ca-cert.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl enc -base64
+}
+
+# Open Gmail with "Compose" tab open, type a couple random characters to invoke the autocomplete request, capture it, kill mitmdump, close Chromium.
+# The relevant cookies and auth headers will be produced by the "kitchen" script. These can then be used by GRUE.
+bake() {
+  local temp
+  temp=$(mktemp)
+  here="$(dirname $(realpath ${BASH_SOURCE[0]}))"
+
+  mitmdump -q -p 8080 -s "$here/kitchen" "$1" > "$temp" 2>/dev/null &
+  export https_proxy=http://127.0.0.1:8080
+  timeout 15s chromium --ignore-certificate-errors-spki-list=$(get_hash) 'https://mail.google.com/mail/u/0/#inbox?compose=new' 2>/dev/null > /dev/null &
+  sleep 10
+  xdotool type $(rand 1)
+  sleep 0.5
+  xdotool type $(rand 1)
+  pkill mitmdump
+
+  cat "$temp" | tail -n 1
+  rm "$temp"
+}
+
+check() {
+  response=$(request "$1" 2>/dev/null)
+  email=$(echo "$response" | line 1)
+  pic=$(echo "$response" | line 2)
+
+  if echo "$pic" | rg -q 'developer'; then
+    creds=$(bake 'peoplestack-pa.clients6.google.com')
+    echo "$creds" | jq -r .cookie > "$cookie"
+    echo "$creds" | jq -r .auth > "$authz"
+    echo "$creds" | jq -r .key > "$key"
+    check "$1"
+  elif [[ -n "$pic" ]]; then
+    echo "{\"email\":\"$email\",\"image\":\"$pic\"}"
+
+    if [[ -n "$images" ]]; then
+      path="$images/$(echo $email | sd '@.*' '').png"
+      curl -s "$pic" > "$path"
+
+      if [[ $(cat "$path" | wc -c) -eq 3172 ]]; then
+        rm "$path"
+      fi
+    fi
+  fi
+}
+
+domain=''
+images=''
+thread=1
+
+while getopts 'd:p:t:h' opt; do
+  case ${opt} in
+    d) domain="$OPTARG" ;;
+    p) images="$OPTARG" ;;
+    t) thread="$OPTARG" ;;
+    h) echo "   $usage"; echo; exit 1 ;;
+  esac
+done 2>/dev/null
+
+shift $((OPTIND - 1))
+
+if [[ -f "$1" ]]; then
+  list="$1"
+  export images
+else
+  echo "   $usage"; echo; exit 1
+fi
+
+cookie=$(mktemp)
+authz=$(mktemp)
+key=$(mktemp)
+
+export cookie
+export authz
+export key
+
+creds=$(bake 'peoplestack-pa.clients6.google.com')
+
+echo "$creds" | jq -r .cookie > "$cookie"
+echo "$creds" | jq -r .auth > "$authz"
+echo "$creds" | jq -r .key > "$key"
+
+if [[ -n "$domain" ]]; then
+  temp=$(mktemp)
+  cat "$list" | sd '$' "@$domain" | head -n -1 > "$temp"
+  list="$temp"
+fi
+
+export -f request
+export -f get_hash
+export -f bake
+export -f check
+
+parallel -j "$thread" -u check {} :::: "$list"
+
+rm "$cookie"
+rm "$authz"
+rm "$key"
+
+if [[ -f "$temp" ]]; then
+  rm "$temp"
+fi

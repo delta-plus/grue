@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# Cookies come from the kitchen.
+
+import os
+import sys
+from mitmproxy import http
+from mitmproxy import ctx
+
+def request(flow: http.HTTPFlow) -> None:
+  host = sys.argv[6]
+  url = flow.request.url
+  path = flow.request.path
+  body = flow.request.raw_content.decode('utf-8', errors='ignore')
+  method = flow.request.method
+  cookie = flow.request.headers.get_all("Cookie")
+  auth = flow.request.headers.get_all("Authorization")
+  gkey = flow.request.headers.get_all("X-Goog-Api-Key")
+  block = ['js','css','jpg','png','svg','webp','mp3','mp4']
+  skip = False
+
+  if host in url:
+    if method == 'POST':
+      for ext in block:
+        if '.' + ext in path:
+          skip = True
+  
+      if not skip: 
+        cookies = '; '.join(cookie)
+        authz = auth[0]
+        key = gkey[0]
+        print('{"cookie":"' + cookies + '","auth":"' + authz + '","key":"' + key + '"}')
